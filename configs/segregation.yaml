@@ -1,0 +1,10 @@
+# D1 segregation map: placement log at delta = -0.3, 0, +0.3 (SOEP, linear), GBM that sees the
+# community, retrained every round, greedy. 3 points x 5 seeds. Then:
+#   python -m refugee_sim.segregation results/segregation --out results/figures/d1
+base: default.yaml
+name: segregation
+rounds: 10
+seeds: [0, 1, 2, 3, 4]
+policy: {retrain: every_round, features: community, model: gbm, lookahead: 0}
+grid:
+  truth.params.delta: [-0.3, 0.0, 0.3]

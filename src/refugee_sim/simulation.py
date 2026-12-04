@@ -57,6 +57,7 @@ def simulate(truth, rounds=10, cohort_size=2000, n_hist=10000, retrain_every=Non
     y0 = bernoulli(rng_hist, truth.probability(people0, s0, u0, C, R), n_hist).astype(int)
     history = [(people0, s0, y0, placed_community(people0, s0, C, R))]
     model = MODELS[model_class](seed, features).fit(*history[0])
+    seen_max = history[0][3]["C"].max()
 
     logs, placements = [], []
     for r in range(1, rounds + 1):
@@ -67,6 +68,7 @@ def simulate(truth, rounds=10, cohort_size=2000, n_hist=10000, retrain_every=Non
                 np.concatenate([h[1] for h in used]),
                 np.concatenate([h[2] for h in used]),
                 {f: np.concatenate([h[3][f] for h in used]) for f in ("C", "R")})
+            seen_max = max(h[3]["C"].max() for h in used)
 
         people = sample_attributes(cohort_size, rng_stream)
         u = rng_stream.normal(0, truth.sigma_u, cohort_size)
@@ -104,6 +106,8 @@ def simulate(truth, rounds=10, cohort_size=2000, n_hist=10000, retrain_every=Non
             "sex_gap": p_algo[male].mean() - p_algo[~male].mean(),
             "mean_z_placed": ((C[pi, origin_idx] - truth.c_mean) / truth.c_sd).mean(),
             "realised": y.mean(),
+            "c_over_train_max": (C[pi, origin_idx].max() / seen_max),
+            "frac_beyond_train": (C[pi, origin_idx] > seen_max).mean(),
         })
         placements.append(np.bincount(pi * len(ORIGINS) + origin_idx, minlength=len(STATES) * len(ORIGINS)))
 
@@ -122,6 +126,8 @@ def place(people, u, scores, P, C, R, N, T, origins, cap, model, truth, planner,
     if planner == "random":
         return rng.permutation(np.repeat(np.arange(len(cap)), cap))
     plan = scores if planner == "model" else P
+    if planner == "model" and lookahead == 0 and hasattr(model, "plan"):
+        return model.plan(people, {"C": C, "R": R}, cap)
     if lookahead == 0:
         return assign_exact(plan, cap)
     if planner == "model":

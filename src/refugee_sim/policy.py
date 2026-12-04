@@ -278,3 +278,5 @@ class LassoModel:
 
 
 MODELS = {"gbm": PolicyModel, "hybrid": HybridModel, "lasso": LassoModel}
+from .hybrid_forms import register as _register
+_register(MODELS)

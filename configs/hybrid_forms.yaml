@@ -1,0 +1,15 @@
+# form-robust hybrids vs gbm/hybrid/lasso, 6 truths, retrain every round AND fixed model
+base: default.yaml
+name: hybrid_forms
+seeds: [0, 1, 2, 3, 4]
+policy: {features: community, planner: model, lookahead: 0}
+grid:
+  truth:
+    - {form: linear, params: {delta: 0.3}}
+    - {form: linear, params: {delta: -0.3}}
+    - {form: saturating, params: {delta: 0.3}}
+    - {form: saturating, params: {delta: -0.3}}
+    - {form: inverted_u, params: {delta: 0.3, kappa: 0.15}}
+    - {form: inverted_u, params: {delta: 0.3, kappa: 0.40}}
+  policy.retrain: [every_round, fixed]
+  policy.model: [gbm, hybrid, lasso, hybrid_spline, hybrid_avg, hybrid_maxmin]

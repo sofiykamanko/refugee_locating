@@ -44,6 +44,8 @@ def test_experiment_configs():
     assert len(expand(load_config(CONFIGS / 'learning_delta.yaml'))) == 20
     assert len(expand(load_config(CONFIGS / 'model_class.yaml'))) == 18
     assert len(expand(load_config(CONFIGS / 'shapes.yaml'))) == 30
+    assert len(expand(load_config(CONFIGS / 'spline.yaml'))) == 7
+    assert len(expand(load_config(CONFIGS / 'remedies.yaml'))) == 12
 
 
 def test_community_features_run():
@@ -102,7 +104,14 @@ def test_forward_run():
 
 
 def test_model_classes_run():
-    for name in ('hybrid', 'lasso'):
+    for name in ('hybrid', 'lasso', 'spline'):
         config = _merge(load_config(CONFIGS / 'smoke.yaml'), {'policy': {'model': name, 'lookahead': 3}})
         df = run_simulation(config, seed=0)
         assert (df['model'] == name).all() and df['gain_pct'].notna().all()
+
+
+def test_exploration_keeps_quotas():
+    config = _merge(load_config(CONFIGS / 'smoke.yaml'), {'policy': {'explore': 0.3}})
+    df = run_simulation(config, seed=0)
+    placed = df[PLACEMENT_COLUMNS].to_numpy().reshape(len(df), 16, -1).sum(axis=2)
+    assert (placed == capacities(config['cohort_size'])).all()

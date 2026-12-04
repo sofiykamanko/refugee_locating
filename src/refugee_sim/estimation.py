@@ -37,3 +37,22 @@ def estimate_delta(history):
                      np.concatenate([h[1] for h in history]),
                      np.concatenate([h[2] for h in history]),
                      np.concatenate([h[3]["C"] for h in history]))
+
+
+def fit_community_curve(people, states, y, C_placed, n_knots=5):
+    """Like fit_delta, but the community effect is a cubic spline in z instead of a straight line.
+    Beyond the observed range the spline continues as a straight line (extrapolation="linear").
+    Returns f(z) on the logit scale."""
+    from sklearn.preprocessing import SplineTransformer
+    origins = people["country_of_origin"].map(ORIGIN_IDX).to_numpy()
+    z = standardise(C_placed)[:, None]
+    spline = SplineTransformer(n_knots=n_knots, degree=3, extrapolation="linear").fit(z)
+    basis = spline.transform(z)
+    X = np.column_stack([
+        outcome_features(people).to_numpy(),
+        np.eye(len(STATES))[states][:, 1:],
+        np.eye(len(ORIGIN_IDX))[origins][:, 1:],
+        basis,
+    ])
+    coef = LogisticRegression(C=1e4, max_iter=3000).fit(X, y).coef_[0, -basis.shape[1]:]
+    return lambda z_: spline.transform(np.asarray(z_).reshape(-1, 1)) @ coef

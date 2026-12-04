@@ -1,0 +1,10 @@
+# workstream D: simple remedies for the retrained model that sees the community
+# exploration (share placed at random) x training window x competition / support; 12 points
+base: default.yaml
+name: remedies
+seeds: [0, 1, 2]
+policy: {retrain: every_round, features: community}
+grid:
+  truth.params.delta: [-0.3, 0.3]
+  policy.explore: [0.0, 0.1, 0.2]
+  policy.window: [null, 2]

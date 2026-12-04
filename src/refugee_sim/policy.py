@@ -277,4 +277,37 @@ class LassoModel:
         return self.clf.predict_proba(np.vstack(rows))[:, 1].reshape(K, n).T
 
 
-MODELS = {"gbm": PolicyModel, "hybrid": HybridModel, "lasso": LassoModel}
+class SplineHybridModel:
+    """Like HybridModel, but the community term is a spline f(z) instead of delta_hat * z:
+    explicit (extrapolates linearly beyond the data) yet able to bend.
+
+    logit p = logit(boosting(X, state)) + f(z_now) - f_seen[state, origin]
+    f_seen = mean of f over the training rows of that state and origin.
+    """
+
+    def __init__(self, seed=0, features=None):
+        self.boost = PolicyModel(seed, "base")
+
+    def fit(self, people, states, y, placed_community):
+        from .estimation import C0, fit_community_curve, standardise
+        self.boost.fit(people, states, y)
+        self.curve = fit_community_curve(people, states, y, placed_community["C"])
+        origins = people["country_of_origin"].map(ORIGIN_IDX).to_numpy()
+        K, O = len(STATES), len(ORIGINS)
+        total, count = np.zeros((K, O)), np.zeros((K, O))
+        np.add.at(total, (states, origins), self.curve(standardise(placed_community["C"])))
+        np.add.at(count, (states, origins), 1)
+        fallback = self.curve(standardise(C0).ravel()).reshape(K, O)
+        self.f_seen = np.where(count > 0, total / np.maximum(count, 1), fallback)
+        return self
+
+    def predict_matrix(self, people, community):
+        from .estimation import standardise
+        origins = people["country_of_origin"].map(ORIGIN_IDX).to_numpy()
+        p = np.clip(self.boost.predict_matrix(people), 1e-6, 1 - 1e-6)
+        f_now = self.curve(standardise(community["C"]).ravel()).reshape(community["C"].shape)
+        shift = (f_now - self.f_seen)[:, origins].T
+        return 1 / (1 + np.exp(-(np.log(p / (1 - p)) + shift)))
+
+
+MODELS = {"gbm": PolicyModel, "hybrid": HybridModel, "lasso": LassoModel, "spline": SplineHybridModel}

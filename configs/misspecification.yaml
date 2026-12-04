@@ -1,0 +1,16 @@
+# priority 1: misspecification test. Does an explicit linear community term (hybrid, L1 logit) still
+# help when the true community effect is non-linear? GBM learns any shape but cannot extrapolate.
+# 6 truths x 3 models, greedy placement, retrained every round, 10 rounds, 5 seeds = 18 points
+base: default.yaml
+name: misspecification
+seeds: [0, 1, 2, 3, 4]
+policy: {retrain: every_round, features: community, planner: model, lookahead: 0}
+grid:
+  truth:
+    - {form: linear, params: {delta: 0.3}}                          # reference: hybrid and lasso are correctly specified
+    - {form: linear, params: {delta: -0.3}}
+    - {form: saturating, params: {delta: 0.3}}                      # diminishing returns
+    - {form: saturating, params: {delta: -0.3}}
+    - {form: inverted_u, params: {delta: 0.3, kappa: 0.15}}         # small communities help, large ones hurt
+    - {form: inverted_u, params: {delta: 0.3, kappa: 0.40}}         # stronger curvature
+  policy.model: [gbm, hybrid, lasso]

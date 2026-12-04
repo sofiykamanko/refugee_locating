@@ -1,26 +1,10 @@
+"""Synthetic population and ground-truth outcome model (v2).
+
+Moved from refugee_experiments_v2.ipynb, sections 1 and 2. generate() and the cli at the
+bottom come from the old scripts/synthetic_data_generator.py.
+
+    python -m refugee_sim.generator --n 5000 --seed 42 --out data/synthetic/synthetic_refugees.csv
 """
-Synthetic refugee data generator for Germany.
-
-1. individual attributes X_i      (Strasser Ceballos & Kern 2025, Table 5)
-2. state assignment T_i           (Königsteiner Schlüssel, BAMF)
-3. true employment probability    p_i = sigmoid(alpha + beta'X_i + gamma_T + delta*C_i + u_i)
-4. realised employment            Y_i - Bernoulli(p_i)
-
-Beyond the marginals, two dependencies are added without changing any marginal:
-education level and years of school are linked through a Gaussian copula, and religion
-is drawn conditionally on country of origin (iterative proportional fitting).
-
-Outcome parameters come from published IAB / BA figures where available; the remaining
-ones are placeholders and are labelled as such next to their values.
-
-Usage:
-    python synthetic_data_generator.py --n 5000 --seed 42 --out synthetic_refugees.csv
-
-    from synthetic_data_generator import generate
-    df = generate(n=5000, seed=42)
-
-"""
-
 import argparse
 
 import numpy as np
@@ -29,10 +13,7 @@ from scipy.special import expit, logit
 from scipy.stats import norm, truncnorm
 
 
-# ---------------------------------------------------------------------------
 # Marginal distributions (Strasser Ceballos & Kern 2025, Table 5)
-# ---------------------------------------------------------------------------
-
 P_MALE = 0.602
 P_VOCATIONAL_TRAINING = 0.248
 P_FREE_CASE = 0.539
@@ -47,7 +28,7 @@ COUNTRY_OF_ORIGIN = {
 EDUCATION_LEVEL = {"low": 33.9, "medium": 26.8, "high": 39.3}
 GERMAN_SPEAKING = {"none": 93.9, "poorly": 2.9, "fairly": 1.4, "good": 1.8}
 RELIGION = {
-    "Shiite": 60.6, "Sunnite": 7.6, "Other Islamic": 6.7, "Other Christian": 6.7,
+    "Shiite": 7.6, "Sunnite": 60.6, "Other Islamic": 6.7, "Other Christian": 6.7,
     "No religion": 5.8, "Other": 6.2, "Protestant": 2.7, "Catholic": 2.5,
     "Christian Orthodox": 1.0,
 }
@@ -82,60 +63,67 @@ DESTATIS_COUNTS = {
     "HB": [18135, 1930, 5725, 1025, 2765, 930, 4290, 2045, 164135, 816],
 }
 
-# ---------------------------------------------------------------------------
-# Outcome model parameters
-# ---------------------------------------------------------------------------
 
-# Coefficients on the log-odds scale.
-#
-# Education and German language: average marginal effects on the probability of employment from the IAB-BAMF-SOEP Survey of Refugees (IAB-Forum, "10 Jahre Fluchtmigration 2015", 2025):
-#   medium school education +3 pp, higher school education +5 pp, university +6 pp, good or very good German +7 pp.
-# Converted to log-odds with beta = AME / (p * (1 - p)), using p = 0.4 as the approximate mean employment rate in that sample. Our "high" level combines higher school and tertiary education,
-# so it takes the midpoint (+5.5 pp). The source compares good/very good German with all lower
-# levels, so "poorly" and "fairly" stay at the reference.
-# "male" is calibrated to the gender gap (see TARGETS). Age and vocational training have no published estimate in this form yet and are placeholders. School years carry no separate
-# effect, because they are correlated with education_level (see EDUCATION_SCHOOL_CORRELATION).
-
+# ---------------------------------------------------------------------------
+# Individual effects beta (log-odds scale)
+# ---------------------------------------------------------------------------
+# Source: Brücker, Jaschke & Kosyakova (2025), IAB-Forum "10 Jahre Fluchtmigration 2015",
+# average marginal effects (AME) on the probability of paid employment, IAB-BAMF-SOEP survey
+# linked to BA social-security records. They are associations, not causal effects.
+#   medium school education  +3 pp   (reference: primary or no school)
+#   higher school education  +5 pp, university +6 pp  -> our "high" uses the midpoint, +5.5 pp
+#   good / very good German  +7 pp   (reference: all lower levels)
+#   age 31-50                 ~0 pp, age 51-64  -14.5 pp   (reference: 18-30)
+# AMEs are converted with beta = AME / (p (1 - p)); p = 0.4 approximates the mean employment
+# rate in that sample (our approximation, not reported in the source).
 AME_TO_LOGIT = 1 / (0.4 * 0.6)
-BETA = {
-    "male": None,
-    "age_per_10_years_over_30": -0.20,
-    "education_medium": 0.030 * AME_TO_LOGIT,
-    "education_high": 0.055 * AME_TO_LOGIT,
-    "school_years_centered": 0.0,
-    "vocational_training": 0.12,
-    "german_poorly": 0.0,
-    "german_fairly": 0.0,
-    "german_good": 0.070 * AME_TO_LOGIT,
-    "free_case": 0.0,
-}
-# Religion is part of the dataset but not of the outcome equation.
 
-SIGMA_U = 0.5  # standard deviation of unobserved individual differences u_i (placeholder)
+BETA = {
+    "male": 1.7,                                # SOEP estimate (Kern, n = 5,400)
+    "age_51_plus": -1.6,                        # SOEP estimate (IAB-Forum 2025 reports -14.5 pp)
+    "education_medium": 0.030 * AME_TO_LOGIT,   # IAB-Forum 2025, close to SOEP
+    "education_high": 0.055 * AME_TO_LOGIT,     # IAB-Forum 2025, close to SOEP
+    "german_good": 0.070 * AME_TO_LOGIT,        # IAB-Forum 2025, close to SOEP
+    "vocational_training": 0.12,                # close to SOEP
+    "free_case": 0.36,                          # SOEP estimate
+}
+# School years carry no separate effect (linked to education through the copula).
+# Religion is generated but is not part of the outcome equation.
+
+
+# Characteristic x state interactions (log-odds), from a random-slopes logistic regression on the
+# IAB-BAMF-SOEP sample (Kern): for each characteristic, how much larger or smaller its effect is in
+# each state than on average (quota-weighted mean 0). None is statistically significant.
+# Order of the values: NW, BY, BW, NI, HE, BE, SN, RP, SH, BB, ST, HH, TH, MV, SL, HB
+STATE_INTERACTIONS = {
+    "male": [0.0651, -0.0087, -0.0298, -0.0434, -0.0517, 0.0023, 0.0079, -0.0094, 0.0283, 0.0111, 0.0096, -0.0285, -0.0272, -0.0057, -0.0346, -0.0082],
+    "age_51_plus": [-0.1538, 0.1265, 0.2248, -0.0088, 0.0909, -0.1759, -0.1380, 0.0554, -0.1776, -0.1483, -0.0754, 0.0255, 0.0683, -0.0221, 0.0973, -0.0372],
+    "education_medium": [-0.0722, 0.0650, 0.0798, -0.0113, 0.0117, -0.0602, -0.0004, 0.0127, -0.0934, -0.0055, 0.0207, 0.0214, -0.0082, -0.0084, -0.0045, -0.0149],
+    "education_high": [-0.1504, 0.1021, 0.1726, -0.0374, 0.0197, -0.0968, -0.0218, 0.0518, 0.0019, -0.0763, -0.0637, 0.0397, 0.0883, -0.0662, 0.0524, -0.0183],
+    "german_good": [0.4532, -0.2932, -0.6980, -0.0141, -0.4672, 0.7705, 0.6963, -0.5830, 0.3243, 0.2699, 0.1961, 0.4002, -0.0049, 0.1656, -0.5482, 0.0482],
+    "vocational_training": [-0.1424, -0.0066, 0.0616, -0.0405, -0.0642, 0.1102, 0.0911, 0.0608, 0.1940, 0.1006, 0.0168, 0.1138, 0.1302, 0.0352, 0.0620, 0.0329],
+    "free_case": [0.0991, -0.0949, -0.2105, 0.0092, -0.0545, 0.1927, 0.1115, -0.0360, 0.2196, 0.0939, 0.0516, 0.0361, -0.0468, 0.0019, -0.0917, 0.0796],
+}
+# Scenarios: 1 = SOEP values (realistic), 4 = stylised, interactions four times as large (assumption).
+INTERACTION_SCENARIOS = {"none": 0.0, "SOEP": 1.0, "stylised x4": 4.0}
+
+SIGMA_U = 0.5   # sd of unobserved individual differences u_i (placeholder)
 
 # Employment rate of nationals of the eight main asylum countries by state, January 2026
-# (Bundesagentur für Arbeit, "Beschäftigte aus den 8 nichteuropäischen Asylherkunftsländern",
-# latest month with final values). Only the relative differences between states are used.
+# (Bundesagentur für Arbeit). Only relative differences between states are used.
 STATE_EMPLOYMENT_RATE_BA = {
     "NW": 49.2, "BY": 55.3, "BW": 52.7, "NI": 48.0, "HE": 48.4, "BE": 49.9, "SN": 46.4, "RP": 49.6,
     "SH": 48.5, "BB": 44.2, "ST": 44.1, "HH": 54.8, "TH": 50.1, "MV": 44.6, "SL": 45.1, "HB": 46.3,
 }
 
-# Calibration targets for alpha, beta_male and gamma.
+# Outcome: employed within three years of arrival.
 TARGETS = {
-    "employment_rate": 0.15,        # baseline in the Strasser Ceballos & Kern case study
-    "women_to_men_ratio": 31 / 75,  # IAB: 31% of women vs 75% of men employed (2015 cohort, 2022)
-    "state_relative_level": {state: rate / max(STATE_EMPLOYMENT_RATE_BA.values())
-                             for state, rate in STATE_EMPLOYMENT_RATE_BA.items()},
+    "employment_rate": 0.15,        # Strasser Ceballos & Kern (2025); SOEP 2014-2019 arrivals: 22.8%
+    "state_relative_level": {s: r / max(STATE_EMPLOYMENT_RATE_BA.values())
+                             for s, r in STATE_EMPLOYMENT_RATE_BA.items()},
 }
 
-# Dependence between attributes. Table 5 only gives marginal distributions, so these are modelling choices that keep every marginal unchanged.
-
-# Education level and years of school are linked through a Gaussian copula with this correlation (placeholder, to be replaced with an estimate from SOEP).
 EDUCATION_SCHOOL_CORRELATION = 0.6
-
-# Religion depends on country of origin. The rows below give a rough plausible shape of religion within each origin (placeholder weights, not data). Iterative proportional fitting
-# then rescales them so that both the origin and the religion marginals match Table 5 exactly. Columns follow the order of RELIGION.
 
 RELIGION_BY_ORIGIN_SHAPE = {
     #               Shiite Sunnite OthIsl OthChr NoRel Other Prot  Cath  Orth
@@ -157,11 +145,8 @@ COLUMNS = [
 ]
 STATES = list(STATE_QUOTA)
 ORIGINS = list(COUNTRY_OF_ORIGIN)
+ORIGIN_IDX = {o: i for i, o in enumerate(ORIGINS)}
 
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 def normalise(weights):
     """Percentages (dict or list) -> probability vector that sums to 1."""
@@ -179,11 +164,7 @@ def bernoulli(rng, p, n):
 
 
 def truncated_normal_params(mean, sd, low, high):
-    """Shape parameters of a truncated normal on [low, high] whose mean after truncation is `mean`.
-
-    Truncation shifts the mean (e.g. N(32, 10) cut at 18 has mean ~33.6), so the location
-    parameter is adjusted until the truncated mean matches the target.
-    """
+    """Shape parameters of a truncated normal on [low, high] whose mean after truncation is `mean`."""
     loc = mean
     for _ in range(50):
         a, b = (low - loc) / sd, (high - loc) / sd
@@ -235,10 +216,6 @@ def initial_community_matrix():
     return counts[ORIGINS].div(counts["all_foreigners"], axis=0).loc[STATES].to_numpy()
 
 
-# ---------------------------------------------------------------------------
-# individual attributes
-# ---------------------------------------------------------------------------
-
 def sample_attributes(n, rng):
     people = pd.DataFrame({
         "sex": np.where(bernoulli(rng, P_MALE, n), "male", "female"),
@@ -249,14 +226,14 @@ def sample_attributes(n, rng):
         "free_case": bernoulli(rng, P_FREE_CASE, n),
     })
 
-    # Education level and years of school: Gaussian copula. Two correlated standard normals are turned into uniforms, and each uniform is mapped through its own marginal distribution.
+    # Education level and years of school: Gaussian copula
     rho = EDUCATION_SCHOOL_CORRELATION
     z = rng.multivariate_normal([0, 0], [[1, rho], [rho, 1]], size=n)
     u = norm.cdf(z)
     people["education_level"] = categories_from_uniform(u[:, 0], EDUCATION_LEVEL)
     people["school_years"] = truncated_normal_from_uniform(u[:, 1], **SCHOOL_YEARS).round(1)
 
-    # Religion drawn conditionally on country of origin.
+    # Religion drawn conditionally on country of origin
     conditional = religion_given_origin()
     religion = np.empty(n, dtype=object)
     for i, origin in enumerate(ORIGINS):
@@ -269,10 +246,6 @@ def sample_attributes(n, rng):
                    "vocational_training", "german_speaking", "free_case", "religion"]]
 
 
-# ---------------------------------------------------------------------------
-# state assignment
-# ---------------------------------------------------------------------------
-
 def capacities(n):
     """c_k = floor(N * q_k); leftover seats go to the largest remainders so that sum(c_k) = N."""
     q = normalise(STATE_QUOTA)
@@ -282,11 +255,7 @@ def capacities(n):
 
 
 def assign_states(n, rng, mode="random"):
-    """Quasi-random allocation by quota.
-
-    "random": each person is drawn independently with probabilities q.
-    "exact":  state sizes equal the capacities c_k; people are shuffled into the seats.
-    """
+    """Quasi-random allocation by quota ("random" or "exact")."""
     if mode == "random":
         return inverse_transform_sample(rng, dict(zip(range(len(STATES)), STATE_QUOTA.values())), n).astype(int)
     if mode == "exact":
@@ -294,127 +263,151 @@ def assign_states(n, rng, mode="random"):
     raise ValueError("mode must be 'random' or 'exact'")
 
 
-# ---------------------------------------------------------------------------
-# ground-truth outcome engine
-# ---------------------------------------------------------------------------
-
 def outcome_features(people):
     return pd.DataFrame({
         "male": (people["sex"] == "male").astype(float),
-        "age_per_10_years_over_30": np.maximum(people["age"] - 30, 0) / 10,
+        "age_51_plus": (people["age"] > 50).astype(float),
         "education_medium": (people["education_level"] == "medium").astype(float),
         "education_high": (people["education_level"] == "high").astype(float),
-        "school_years_centered": people["school_years"] - 10,
-        "vocational_training": people["vocational_training"].astype(float),
-        "german_poorly": (people["german_speaking"] == "poorly").astype(float),
-        "german_fairly": (people["german_speaking"] == "fairly").astype(float),
         "german_good": (people["german_speaking"] == "good").astype(float),
+        "vocational_training": people["vocational_training"].astype(float),
         "free_case": people["free_case"].astype(float),
     })
 
 
-class GroundTruth:
-    """p_i = sigmoid(alpha + beta'X_i + gamma[T_i] + delta*C_i + delta2*C_i^2 + u_i)
+# Community effect: how the size of the co-national community changes the log-odds.
+#   z   standardised community share (stock), z = (C - mean(C0)) / sd(C0), fixed moments
+#   zr  co-nationals who arrived in the PREVIOUS round, in the same sd units (0 at the start)
+#   f   1 for women, 0 for men
+COMMUNITY_FORMS = {
+    # constant effect per sd of community size
+    "linear":          lambda z, zr, f, p: p["delta"] * z,
+    # small communities help, large ones hurt (peak at z = delta / (2 kappa))
+    "inverted_u":      lambda z, zr, f, p: p["delta"] * z - p["kappa"] * z ** 2,
+    # diminishing returns: the effect flattens for very large communities
+    "saturating":      lambda z, zr, f, p: p["delta"] * np.tanh(z),
+    # interaction: the effect is larger for women (Martén et al. 2019 find women benefit most)
+    "women_stronger":  lambda z, zr, f, p: (p["delta"] + p["delta_female"] * f) * z,
+    # established community helps, newly arrived co-nationals compete (Beaman 2012)
+    "stock_vs_recent": lambda z, zr, f, p: p["delta"] * z + p["delta_recent"] * zr,
+}
+DEFAULT_COMMUNITY_PARAMS = {"delta": 0.0, "kappa": 0.0, "delta_female": 0.0, "delta_recent": 0.0}
 
-    delta > 0 means community support, delta < 0 labour-market congestion.
-    delta2 adds an optional quadratic term (delta > 0, delta2 < 0: small communities
-    help, large ones hurt). alpha, beta["male"] and gamma are calibrated to TARGETS.
+
+class GroundTruth:
+    """p_i = sigmoid(alpha + beta'X_i + gamma[T_i] + community(z_i, zr_i, female_i) + u_i)
+
+    form    one of COMMUNITY_FORMS
+    params  parameters of that form (see DEFAULT_COMMUNITY_PARAMS)
+    alpha, beta["male"] and gamma are calibrated to TARGETS at the starting community C0.
     """
 
-    def __init__(self, delta=0.0, delta2=0.0, beta=BETA, sigma_u=SIGMA_U, targets=TARGETS,
-                 calibration_seed=12345, calibration_size=50_000):
+    def __init__(self, form="linear", beta=BETA, sigma_u=SIGMA_U, targets=TARGETS,
+                 calibration_seed=12345, calibration_size=50_000, interaction_scale=0.0, **params):
+        self.form = form
+        self.interaction_scale = interaction_scale
+        self.params = {**DEFAULT_COMMUNITY_PARAMS, **params}
         self.beta = dict(beta)
-        self.delta = delta
-        self.delta2 = delta2
         self.sigma_u = sigma_u
         self.C0 = initial_community_matrix()
+        self.c_mean, self.c_sd = self.C0.mean(), self.C0.std()   # fixed baseline moments
         self.alpha = 0.0
         self.gamma = np.zeros(len(STATES))
         self._calibrate(targets, np.random.default_rng(calibration_seed), calibration_size)
 
-    def probability(self, people, states, u=None, C=None):
-        """True employment probability of each person in the given state."""
-        C = self.C0 if C is None else C
-        u = np.zeros(len(people)) if u is None else u
+    def label(self):
+        shown = {k: v for k, v in self.params.items() if v != 0}
+        return f"{self.form} {shown}" if shown else f"{self.form} (no effect)"
+
+    def _community(self, people, C, R):
+        """n x 16 matrix of community terms."""
+        origin = people["country_of_origin"].map(ORIGIN_IDX).to_numpy()
+        z = (C[:, origin].T - self.c_mean) / self.c_sd
+        zr = R[:, origin].T / self.c_sd
+        female = (people["sex"] == "female").to_numpy(float)[:, None]
+        return COMMUNITY_FORMS[self.form](z, zr, female, self.params)
+
+    def _individual(self, people, u):
+        """n x 16: personal part, including characteristic x state interactions."""
         X = outcome_features(people)
-        beta = np.array([self.beta[name] for name in X.columns])
-        origin = people["country_of_origin"].map({o: i for i, o in enumerate(ORIGINS)}).to_numpy()
-        community = C[states, origin]
-        score = (self.alpha + X.to_numpy() @ beta + self.gamma[states]
-                 + self.delta * community + self.delta2 * community ** 2 + u)
+        main = X.to_numpy() @ np.array([self.beta[c] for c in X.columns]) + u
+        D = np.array([STATE_INTERACTIONS[c] for c in X.columns])          # features x states
+        return main[:, None] + self.interaction_scale * (X.to_numpy() @ D)
+
+    def probability_all_states(self, people, u=None, C=None, R=None):
+        """n x 16 matrix: true employment probability of every person in every state."""
+        u = np.zeros(len(people)) if u is None else u
+        C = self.C0 if C is None else C
+        R = np.zeros_like(self.C0) if R is None else R
+        score = (self.alpha + self._individual(people, u) + self.gamma[None, :]
+                 + self._community(people, C, R))
         return expit(score)
 
-    def probability_all_states(self, people, u=None, C=None):
-        """n x 16 matrix of potential outcomes: the true probability in every state."""
-        n = len(people)
-        return np.column_stack([self.probability(people, np.full(n, k), u, C)
-                                for k in range(len(STATES))])
+    def probability(self, people, states, u=None, C=None, R=None):
+        return self.probability_all_states(people, u, C, R)[np.arange(len(people)), states]
 
     def _calibrate(self, targets, rng, n):
-        """Set alpha, beta["male"] and gamma so that, under random quota assignment, the
-        overall rate, the women/men ratio and the relative state levels match TARGETS.
-
-        Every calibration person is evaluated in every state, so small states are as
-        precise as large ones.
-        """
+        """Set alpha and gamma so that, under random quota assignment, the overall employment
+        rate and the relative state levels match TARGETS. Every calibration person is
+        evaluated in every state, so small states are as precise as large ones."""
         people = sample_attributes(n, rng)
         u = rng.normal(0, self.sigma_u, n)
         q = normalise(STATE_QUOTA)
-        male = (people["sex"] == "male").to_numpy()
-
-        X = outcome_features(people)
-        other = [name for name in X.columns if name != "male"]
-        base = X[other].to_numpy() @ np.array([self.beta[name] for name in other]) + u
-        origin = people["country_of_origin"].map({o: i for i, o in enumerate(ORIGINS)}).to_numpy()
-        community = self.C0[:, origin].T                      # n x 16
-        base = base[:, None] + self.delta * community + self.delta2 * community ** 2
-
+        base = self._individual(people, u) + self._community(people, self.C0, np.zeros_like(self.C0))
         relative = np.array([targets["state_relative_level"][s] for s in STATES])
         state_target = relative * targets["employment_rate"] / (q @ relative)
 
-        def probabilities():
-            return expit(self.alpha + base + self.beta["male"] * male[:, None] + self.gamma[None, :])
+        def probs():
+            return expit(self.alpha + base + self.gamma[None, :])
 
-        def bisect(error, low, high, steps=50):
+        def bisect(error, lo, hi, steps=50):
             for _ in range(steps):
-                mid = (low + high) / 2
-                low, high = (mid, high) if error(mid) < 0 else (low, mid)
-            return (low + high) / 2
+                mid = (lo + hi) / 2
+                lo, hi = (mid, hi) if error(mid) < 0 else (lo, mid)
+            return (lo + hi) / 2
 
         def overall_error(a):
             self.alpha = a
-            return (probabilities() @ q).mean() - targets["employment_rate"]
+            return (probs() @ q).mean() - targets["employment_rate"]
 
-        def gender_error(b):
-            self.beta["male"] = b
-            expected = probabilities() @ q
-            return targets["women_to_men_ratio"] - expected[~male].mean() / expected[male].mean()
-
-        self.beta["male"] = 0.0
-        for _ in range(8):  # the targets interact, so iterate until they settle
+        for _ in range(8):  # alpha and gamma interact, so iterate until both settle
             self.alpha = bisect(overall_error, -10, 10)
-            self.beta["male"] = bisect(gender_error, 0, 5)
-            self.gamma += logit(state_target) - logit(probabilities().mean(axis=0))
+            self.gamma += logit(state_target) - logit(probs().mean(axis=0))
             self.gamma -= q @ self.gamma
 
 
-# ---------------------------------------------------------------------------
-# full generator
-# ---------------------------------------------------------------------------
+def initial_stock():
+    """Destatis counts: co-nationals N[state, origin] (16 x 9) and all foreigners T[state]."""
+    labels = ORIGINS[:-1] + ["all_foreigners", "Other"]
+    counts = pd.DataFrame(DESTATIS_COUNTS, index=labels).T.loc[STATES]
+    return counts[ORIGINS].to_numpy(float), counts["all_foreigners"].to_numpy(float)
 
-def generate(n=5000, seed=42, delta=0.0, delta2=0.0, assignment="random",
+
+def update_community(N, T, states, origins, scale):
+    """Add this round's placements (each simulated person = `scale` real people).
+
+    Returns the new stock, the new share matrix C and the recent-arrival share matrix R.
+    """
+    placed = np.zeros_like(N)
+    np.add.at(placed, (states, origins), 1)
+    N = N + scale * placed
+    T = T + scale * placed.sum(axis=1)
+    return N, T, N / T[:, None], scale * placed / T[:, None]
+
+
+def generate(n=5000, seed=42, delta=0.0, assignment="random",
              truth=None, return_details=False):
     """Generate one synthetic cohort.
 
     n               number of people
     seed            random seed; the same seed gives the same dataset
-    delta, delta2   community effect (0 = none)
+    delta           community effect (0 = none)
     assignment      "random" or "exact" (see assign_states)
     truth           an existing GroundTruth to reuse; a new one is calibrated otherwise
     return_details  also return the GroundTruth and u_i (useful for simulations)
     """
     rng = np.random.default_rng(seed)
-    truth = truth or GroundTruth(delta=delta, delta2=delta2)
+    truth = truth or GroundTruth(delta=delta)
 
     people = sample_attributes(n, rng)                    # Step 1
     states = assign_states(n, rng, mode=assignment)       # Step 2
@@ -478,12 +471,11 @@ if __name__ == "__main__":
     parser.add_argument("--n", type=int, default=5000)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--delta", type=float, default=0.0)
-    parser.add_argument("--delta2", type=float, default=0.0)
     parser.add_argument("--assignment", choices=["random", "exact"], default="random")
     parser.add_argument("--out", default="synthetic_refugees.csv")
     args = parser.parse_args()
 
-    data = generate(args.n, args.seed, args.delta, args.delta2, args.assignment)
+    data = generate(args.n, args.seed, args.delta, args.assignment)
     data.to_csv(args.out, index=False)
     print(f"Saved {len(data):,} rows to {args.out}")
     summary(data)

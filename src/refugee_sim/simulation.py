@@ -30,14 +30,15 @@ PLACEMENT_COLUMNS = [f"place__{s}__{o}" for s in STATES for o in ORIGINS]
 
 def simulate(truth, rounds=10, cohort_size=2000, n_hist=10000, retrain_every=None,
                    window=None, scale=50, seed=0, log_placements=True, features="base",
-                   planner="model", lookahead=0, model_class="gbm"):
+                   planner="model", lookahead=0, model_class="gbm", explore=0.0):
     """One run of the feedback loop (11.11 version, connected to the corrected ground truth).
 
     retrain_every  None = fixed model, 1 = every round, 3 = every third round
     scale          real people represented by one simulated person
     features       what the policy model sees about the community (policy.FEATURE_SETS)
     planner        who places people: "model" (learned), "oracle" (knows the truth) or "random" (quota)
-    model_class    gbm | hybrid | lasso (policy.MODELS)
+    model_class    gbm | hybrid | lasso | spline (policy.MODELS)
+    explore        share of each cohort placed at random by quota (remedy, workstream D)
     lookahead      future rounds the placement accounts for (0 = greedy, policy.assign_forward)
     The people and the noise depend only on `seed`, so all settings see the same cohorts.
     """
@@ -75,7 +76,7 @@ def simulate(truth, rounds=10, cohort_size=2000, n_hist=10000, retrain_every=Non
         scores = model.predict_matrix(people, {"C": C, "R": R})
         origin_idx = people["country_of_origin"].map(ORIGIN_IDX).to_numpy()
         pi = place(people, u, scores, P, C, R, N, T, origin_idx, cap, model, truth,
-                   planner, lookahead, scale, rng_stream)                     # algorithm
+                   planner, lookahead, scale, rng_stream, explore)                     # algorithm
         pi_star = assign_exact(P, cap)                            # greedy oracle (benchmark)
         y = (rng_stream.random(cohort_size) < P[idx, pi]).astype(int)
 
@@ -117,8 +118,24 @@ def simulate(truth, rounds=10, cohort_size=2000, n_hist=10000, retrain_every=Non
     return out
 
 
-def place(people, u, scores, P, C, R, N, T, origins, cap, model, truth, planner, lookahead, scale, rng):
-    """Placement of one cohort by the learned model, the oracle or at random by quota."""
+def place(people, u, scores, P, C, R, N, T, origins, cap, model, truth, planner, lookahead, scale, rng,
+          explore=0.0):
+    """Placement of one cohort by the learned model, the oracle or at random by quota.
+
+    explore > 0: that share of the cohort is placed at random first (taking quota slots), the rest
+    by the planner on the remaining slots.
+    """
+    if explore > 0 and planner != "random":
+        n = int(cap.sum())
+        explorers = rng.random(n) < explore
+        slots = rng.permutation(np.repeat(np.arange(len(cap)), cap))[:explorers.sum()]
+        rest_cap = cap - np.bincount(slots, minlength=len(cap))
+        pi = np.empty(n, dtype=int)
+        pi[explorers] = slots
+        pi[~explorers] = place(people[~explorers].reset_index(drop=True), u[~explorers], scores[~explorers],
+                               P[~explorers], C, R, N, T, origins[~explorers], rest_cap, model, truth,
+                               planner, lookahead, scale, rng)
+        return pi
     if planner == "random":
         return rng.permutation(np.repeat(np.arange(len(cap)), cap))
     plan = scores if planner == "model" else P
@@ -224,12 +241,13 @@ def run_simulation(config, seed, truth=None):
                    window=config['policy']['window'], scale=config['scale'], seed=seed,
                    log_placements=True, features=config['policy']['features'],
                    planner=config['policy']['planner'], lookahead=config['policy']['lookahead'],
-                   model_class=config['policy']['model'])
+                   model_class=config['policy']['model'], explore=config['policy']['explore'])
     t = config['truth']
     meta = {'run_key': run_key(config, seed), 'seed': seed, 'form': t['form'],
             'interactions': t['interactions'], 'policy': config['policy']['retrain'],
             'features': config['policy']['features'],
-            'model': config['policy']['model'], 'planner': config['policy']['planner'], 'lookahead': config['policy']['lookahead'],
+            'model': config['policy']['model'], 'planner': config['policy']['planner'],
+            'explore': config['policy']['explore'], 'window': config['policy']['window'], 'lookahead': config['policy']['lookahead'],
             'n_hist': config['n_hist'], 'cohort_size': config['cohort_size'],
             **{p: t['params'].get(p, 0.0) for p in COMMUNITY_PARAMS}}
     for i, (key, value) in enumerate(meta.items()):

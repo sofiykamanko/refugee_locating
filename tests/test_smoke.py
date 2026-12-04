@@ -11,7 +11,7 @@ from refugee_sim.simulation import PLACEMENT_COLUMNS, _merge, expand, load_confi
 
 CONFIGS = Path(__file__).resolve().parents[1] / 'configs'
 METRICS = ['welfare_algo', 'welfare_random', 'welfare_oracle', 'gain_pct', 'oracle_gain_pct',
-           'captured_pct', 'promised_gain_pct', 'regret', 'calib_gap', 'rmse_all', 'auc',
+           'captured_pct', 'promised_gain_pct', 'promised_gain_old_pct', 'regret', 'calib_gap', 'rmse_all', 'auc',
            'origin_gap', 'sex_gap', 'mean_z_placed', 'realised']
 
 
@@ -106,3 +106,19 @@ def test_model_classes_run():
         config = _merge(load_config(CONFIGS / 'smoke.yaml'), {'policy': {'model': name, 'lookahead': 3}})
         df = run_simulation(config, seed=0)
         assert (df['model'] == name).all() and df['gain_pct'].notna().all()
+
+
+def test_promised_gain_model_vs_model():
+    from refugee_sim.generator import STATE_QUOTA, normalise
+    from refugee_sim.simulation import promised_gain
+    q = normalise(STATE_QUOTA)
+    rng = np.random.default_rng(0)
+    P = rng.uniform(0.05, 0.5, size=(300, len(q)))
+    pi = P.argmax(axis=1)
+    idx = np.arange(300)
+    # a perfect model promises exactly the true gain
+    assert np.isclose(promised_gain(P, pi, q), 100 * (P[idx, pi].mean() / (P @ q).mean() - 1))
+    # a uniform shift of every prediction by a factor leaves the promised gain unchanged
+    assert np.isclose(promised_gain(2 * P, pi, q), promised_gain(P, pi, q))
+    assert promised_gain(P, pi, q) > 0
+

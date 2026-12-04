@@ -95,7 +95,8 @@ def simulate(truth, rounds=10, cohort_size=2000, n_hist=10000, retrain_every=Non
             "gain_pct": gain,
             "oracle_gain_pct": oracle_gain,
             "captured_pct": 100 * gain / oracle_gain if oracle_gain > 0 else np.nan,
-            "promised_gain_pct": 100 * (pred_chosen.mean() / p_rand.mean() - 1),
+            "promised_gain_pct": promised_gain(scores, pi, q),
+            "promised_gain_old_pct": 100 * (pred_chosen.mean() / p_rand.mean() - 1),   # model / TRUE rate under quota
             "regret": p_star.mean() - p_algo.mean(),
             "calib_gap": pred_chosen.mean() - p_algo.mean(),
             "rmse_all": np.sqrt(np.mean((scores - P) ** 2)),
@@ -115,6 +116,14 @@ def simulate(truth, rounds=10, cohort_size=2000, n_hist=10000, retrain_every=Non
     if log_placements:
         out = pd.concat([out, pd.DataFrame(np.array(placements).reshape(rounds, -1), columns=PLACEMENT_COLUMNS)], axis=1)
     return out
+
+
+def promised_gain(scores, pi, q):
+    '''Promised gain (%), model vs model: the model's prediction in the chosen states against its own
+    prediction under the quota assignment. Does not use the true probabilities, so the denominator
+    does not move with the world.'''
+    idx = np.arange(len(pi))
+    return 100 * (scores[idx, pi].mean() / (scores @ q).mean() - 1)
 
 
 def place(people, u, scores, P, C, R, N, T, origins, cap, model, truth, planner, lookahead, scale, rng):

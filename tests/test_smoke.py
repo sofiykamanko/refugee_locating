@@ -44,6 +44,7 @@ def test_experiment_configs():
     assert len(expand(load_config(CONFIGS / 'learning_delta.yaml'))) == 20
     assert len(expand(load_config(CONFIGS / 'model_class.yaml'))) == 18
     assert len(expand(load_config(CONFIGS / 'shapes.yaml'))) == 30
+    assert len(expand(load_config(CONFIGS / 'misspecification.yaml'))) == 18
 
 
 def test_community_features_run():
@@ -106,3 +107,13 @@ def test_model_classes_run():
         config = _merge(load_config(CONFIGS / 'smoke.yaml'), {'policy': {'model': name, 'lookahead': 3}})
         df = run_simulation(config, seed=0)
         assert (df['model'] == name).all() and df['gain_pct'].notna().all()
+
+def test_misspecification_runs():
+    points = expand(load_config(CONFIGS / 'misspecification.yaml'))
+    assert {(p['truth']['form'], p['policy']['model']) for p in points} >= {('saturating', 'hybrid'), ('inverted_u', 'lasso')}
+    for form, params in (('saturating', {'delta': -0.3}), ('inverted_u', {'delta': 0.3, 'kappa': 0.4})):
+        for name in ('gbm', 'hybrid', 'lasso'):
+            config = _merge(load_config(CONFIGS / 'smoke.yaml'),
+                            {'truth': {'form': form, 'params': params}, 'policy': {'model': name, 'features': 'community'}})
+            df = run_simulation(config, seed=0)
+            assert (df['model'] == name).all() and df['gain_pct'].notna().all()
